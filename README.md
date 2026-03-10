@@ -103,6 +103,66 @@ src/
 └── mutations.ts  # Write functions (browser-only, require Klever SDK)
 ```
 
+## On-Chain Verification
+
+You don't need to trust our code at all. KleverChain is a public blockchain — anyone can independently verify what permissions the bot actually has on any account.
+
+### Step 1: Query your account permissions
+
+```bash
+curl -s https://api.mainnet.klever.org/v1.0/address/YOUR_ADDRESS | jq '.data.account.permissions'
+```
+
+### Step 2: Check the bot's permission entry
+
+Look for a permission with `"type": 1` (User) and `"permissionName": "AutoClaim"`:
+
+```json
+{
+  "id": 1,
+  "type": 1,
+  "permissionName": "AutoClaim",
+  "operations": "100200000000",
+  "signers": [{ "address": "klv1bot...", "weight": 1 }]
+}
+```
+
+### Step 3: Decode the operations bitmask
+
+The `operations` field `"100200000000"` must decode to **only** Claim and Freeze:
+
+```
+Byte 0: "10" = 0x10 = bit 4 set → Freeze
+Byte 1: "02" = 0x02 = bit 1 set → Claim (bit 9 globally)
+Bytes 2-5: "00000000" → no other operations
+```
+
+If you see any additional bits set, the permission has been tampered with.
+
+### Step 4: Verify the owner permission is intact
+
+Your account must have a `"type": 0` (Owner) permission with **your address** as the signer and `"operations": ""` (empty = full access):
+
+```json
+{
+  "id": 0,
+  "type": 0,
+  "operations": "",
+  "signers": [{ "address": "YOUR_ADDRESS", "weight": 1 }]
+}
+```
+
+This confirms you retain full control and can revoke the bot at any time.
+
+### Using KleverScan
+
+You can also verify permissions visually at:
+```
+https://kleverscan.org/account/YOUR_ADDRESS
+```
+
+Navigate to the **Permissions** tab to see all account permissions with decoded operation names.
+
 ## Verifying This Is the Production Code
 
 You can compare this module against the running Klever Pocket application:
