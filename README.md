@@ -1,0 +1,121 @@
+# KleverChain Permission Module
+
+Open-source permission management module used by [Klever Pocket](https://xpocket.app) for delegated staking operations on KleverChain.
+
+**This is the exact code running in production** — published for full transparency so users can verify what permissions the bot receives and that they retain complete control over their accounts.
+
+## What This Module Does
+
+Klever Pocket uses a bot to auto-claim staking rewards on behalf of users. To do this, the bot needs a **scoped permission** on the user's account — limited to only Claim and Freeze operations.
+
+This module handles:
+
+| Function | Purpose |
+|----------|---------|
+| `grantClaimPermission` | Grant scoped Claim+Freeze permission to the bot |
+| `revokePermission` | Revoke the bot's permission (user keeps full control) |
+| `restoreOwnerPermission` | Recovery: reset account to owner-only |
+| `restoreOwnerForAccount` | Remote recovery for transferred ownership |
+| `fetchAccountPermissions` | Read and decode all account permissions |
+| `findBotPermissionId` | Find the bot's permission ID on an account |
+| `isBotPermissionOutdated` | Check if bot permission needs upgrading |
+
+## Security Guarantees
+
+### 1. The bot can ONLY Claim and Freeze
+
+The bot receives operations bitmask `100200000000`, which maps to **exactly two** operations:
+
+| Bit | Operation | Purpose |
+|-----|-----------|---------|
+| 4 | **Freeze** | Re-stake claimed rewards (auto-reinvest) |
+| 9 | **Claim** | Collect staking rewards |
+
+The bot **CANNOT**:
+- Transfer tokens (bit 0)
+- Unfreeze/unstake tokens (bit 5)
+- Delegate or undelegate (bits 6, 7)
+- Withdraw (bit 8)
+- Modify account permissions (bit 22)
+- Or perform any other operation
+
+### 2. Existing permissions are preserved
+
+When granting the bot permission, the module:
+1. Fetches ALL current permissions from the chain
+2. Preserves the owner permission (type 0) at index 0
+3. Preserves all other existing user permissions (e.g. multisig, other bots)
+4. Appends the new bot permission at the end
+
+KleverChain's `UpdateAccountPermission` replaces the **entire** permissions list, so this preservation step is critical. See `grantClaimPermission` in [mutations.ts](src/mutations.ts).
+
+### 3. The user can revoke at any time
+
+Revoking removes ONLY the specified permission, keeping everything else intact:
+1. Fetches current permissions
+2. Rebuilds the list **without** the target permission
+3. Owner and other user permissions are preserved
+
+If the bot permission was the only extra one, the account returns to its default state (owner-only).
+
+### 4. No private keys are stored
+
+All transactions are built and signed through the Klever Web SDK (`window.kleverWeb`). The user's wallet signs every transaction — no private keys are ever transmitted or stored by the service.
+
+### 5. The user is always the owner
+
+The owner permission (type 0, full access) is **always** preserved as the first entry. The owner can override any delegated permission, including revoking the bot.
+
+## How the Operations Bitmask Works
+
+KleverChain uses a hex-encoded bitmask where each bit represents a contract type:
+
+```
+Bitmask: "100200000000"
+
+Byte 0: "10" = 0x10 = 00010000 → bit 4 = Freeze ✓
+Byte 1: "02" = 0x02 = 00000010 → bit 9 (byte1 bit1) = Claim ✓
+Byte 2: "00" = no operations
+Byte 3: "00" = no operations
+Byte 4: "00" = no operations
+Byte 5: "00" = no operations
+```
+
+You can verify this yourself using the `decodeOperations` function:
+
+```typescript
+import { decodeOperations } from "./src/types";
+
+decodeOperations("100200000000");
+// → ["Freeze", "Claim"]
+
+decodeOperations(""); // Owner permission
+// → ["All operations"]
+```
+
+## File Structure
+
+```
+src/
+├── index.ts      # Re-exports all public functions and types
+├── types.ts      # ChainPermission type, bitmask constants, decoder
+├── queries.ts    # Read-only functions (safe for server & client)
+└── mutations.ts  # Write functions (browser-only, require Klever SDK)
+```
+
+## Verifying This Is the Production Code
+
+You can compare this module against the running Klever Pocket application:
+
+1. The permission module in the main app imports from `src/lib/klever/permissions.ts`
+2. That file re-exports from `api.ts` (queries) and `web.ts` (mutations)
+3. The functions in this repository are extracted 1:1 from those files
+
+The only differences are:
+- Removed non-permission functions (Transfer, Freeze, Delegate, etc.)
+- Made API URLs explicit constants instead of `process.env` references
+- Added comprehensive documentation
+
+## License
+
+MIT — see [LICENSE](LICENSE).
