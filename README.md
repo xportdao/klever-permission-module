@@ -6,7 +6,7 @@ Open-source permission management module used by [Klever Pocket](https://xpocket
 
 ## What This Module Does
 
-Klever Pocket uses a bot to auto-claim staking rewards on behalf of users. To do this, the bot needs a **scoped permission** on the user's account — limited to only Claim and Freeze operations.
+Klever Pocket uses a bot to act on staking positions for users. To do this, the bot needs a **scoped permission** on the user's account. The user chooses which capabilities to grant, and the permission's bitmask contains only those.
 
 This module handles:
 
@@ -24,20 +24,35 @@ This module handles:
 
 ### 1. The bot can ONLY Claim and Freeze
 
-The bot receives operations bitmask `100200000000`, which maps to **exactly two** operations:
+The bot holds **one** permission whose bitmask is composed from what the user enabled. There is no single fixed mask — check the bits, not a string. Masks seen in production:
 
-| Bit | Operation | Purpose |
-|-----|-----------|---------|
-| 4 | **Freeze** | Re-stake claimed rewards (auto-reinvest) |
-| 9 | **Claim** | Collect staking rewards |
+| Mask | Capabilities |
+|---|---|
+| `000200000000` | Claim — legacy, predates auto-reinvest |
+| `100200000000` | Claim + Freeze |
+| `d00200000000` | Claim + Freeze + Delegate + Undelegate |
+| `c00000000000` | Delegate + Undelegate only |
 
-The bot **CANNOT**:
+The capabilities that can appear, and no others:
+
+| Bit | Operation | Purpose | When granted |
+|-----|-----------|---------|--------------|
+| 4 | **Freeze** | Re-stake claimed rewards | Auto-reinvest enabled |
+| 6 | **Delegate** | Point a stake at another validator | Auto-delegation enabled |
+| 7 | **Undelegate** | Companion to Delegate | Auto-delegation enabled |
+| 9 | **Claim** | Collect staking rewards | Auto-claim enabled |
+
+The bot **CANNOT**, under any configuration:
 - Transfer tokens (bit 0)
 - Unfreeze/unstake tokens (bit 5)
-- Delegate or undelegate (bits 6, 7)
 - Withdraw (bit 8)
 - Modify account permissions (bit 22)
 - Or perform any other operation
+
+Nothing in that list can move funds off the account or out of staking. The most
+any granted combination permits is leaving a stake assigned to a different
+validator, or unassigned — and the owner can revoke the whole permission with
+their own key at any time, from a wallet, without using Klever Pocket.
 
 ### 2. Existing permissions are preserved
 
@@ -129,15 +144,24 @@ Look for a permission with `"type": 1` (User) and `"permissionName": "AutoClaim"
 
 ### Step 3: Decode the operations bitmask
 
-The `operations` field `"100200000000"` must decode to **only** Claim and Freeze:
+Decode the `operations` field and check it contains only capabilities you
+enabled. `globalBit = byteIndex * 8 + bitWithinByte`:
 
 ```
 Byte 0: "10" = 0x10 = bit 4 set → Freeze
+        "40" = 0x40 = bit 6 set → Delegate
+        "80" = 0x80 = bit 7 set → Undelegate
+        "d0" = 0xd0 = bits 4, 6, 7 → Freeze + Delegate + Undelegate
 Byte 1: "02" = 0x02 = bit 1 set → Claim (bit 9 globally)
-Bytes 2-5: "00000000" → no other operations
+Bytes 2-5: "00000000" → nothing else
 ```
 
-If you see any additional bits set, the permission has been tampered with.
+Or use the module: `decodeOperations("d00200000000")` returns
+`["Freeze", "Delegate", "Undelegate", "Claim"]`.
+
+**Any bit outside 4, 6, 7 and 9 means the permission has been tampered with** —
+in particular bit 0 (Transfer), 5 (Unfreeze), 8 (Withdraw) or 22
+(UpdateAccountPermission). Klever Pocket never requests those.
 
 ### Step 4: Verify the owner permission is intact
 

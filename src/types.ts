@@ -40,21 +40,58 @@ export const OPERATION_NAMES: Record<number, string> = {
 // ── Operations Bitmask ──────────────────────────────────────────────────────
 
 /**
- * Operations bitmask for the bot permission: Claim (bit 9) + Freeze (bit 4).
+ * The bot holds ONE permission whose mask is composed from the capabilities the
+ * user enabled. There is no fixed mask to compare against — users opt into
+ * different subsets, so a capability must be checked bit by bit.
  *
- * How it works:
+ * How the mask works:
  *   - Each contract type maps to a bit position (see OPERATION_NAMES above)
- *   - The bitmask is a hex string where each byte contains 8 bit flags
- *   - Byte 0 (positions 0-7): bit 4 = Freeze → 0x10 → "10"
- *   - Byte 1 (positions 8-15): bit 9 = bit 1 of byte 1 → 0x02 → "02"
- *   - Remaining bytes: "00000000"
+ *   - The mask is a hex string of 6 bytes, each holding 8 bit flags
+ *   - `globalBit = byteIndex * 8 + bitWithinByte`
+ *   - Byte 0 covers types 0-7, byte 1 covers types 8-15, and so on
  *
- * Result: "100200000000"
+ * Capabilities the bot can be granted, and only these:
+ *   - Claim (9)      → byte 1, bit 1 → "02" in byte 1 — collect staking rewards
+ *   - Freeze (4)     → byte 0, bit 4 → 0x10 — re-stake claimed rewards (opt-in)
+ *   - Delegate (6)   → byte 0, bit 6 → 0x40 — point a stake at another validator
+ *   - Undelegate (7) → byte 0, bit 7 → 0x80 — granted alongside Delegate
  *
- * The bot CANNOT perform: Transfer, Unfreeze, Delegate, Undelegate,
- * Withdraw, UpdateAccountPermission, or any other operation.
+ * The bot CANNOT perform Transfer, Unfreeze, Withdraw or
+ * UpdateAccountPermission under any configuration. Nothing it may do can move
+ * funds off the account or out of staking — the worst any of it permits is
+ * leaving a stake unassigned, and the owner can revoke the whole permission
+ * with their own key at any time, from a wallet, without this application.
  */
-export const BOT_OPERATIONS_BITMASK = "100200000000";
+
+/** Masks seen in production. Verify against the bits, not against this list. */
+export const KNOWN_BOT_MASKS = {
+  /** Claim only — legacy, predates auto-reinvest */
+  claimOnly: "000200000000",
+  /** Claim + Freeze — the common case */
+  claimAndReinvest: "100200000000",
+  /** Claim + Freeze + Delegate + Undelegate */
+  claimReinvestAndDelegate: "d00200000000",
+  /** Delegate + Undelegate, no claim rights */
+  delegateOnly: "c00000000000",
+} as const;
+
+/**
+ * @deprecated The bot no longer has a single canonical mask. Kept so existing
+ * integrations keep compiling; use the `maskGrants*` helpers in `queries.ts`.
+ */
+export const BOT_OPERATIONS_BITMASK = KNOWN_BOT_MASKS.claimAndReinvest;
+
+/** Contract type ids, for readers checking bit positions by hand. */
+export const CONTRACT_TYPE = {
+  transfer: 0,
+  freeze: 4,
+  unfreeze: 5,
+  delegate: 6,
+  undelegate: 7,
+  withdraw: 8,
+  claim: 9,
+  updateAccountPermission: 22,
+} as const;
 
 // ── KleverChain SDK Contract Type Constants ─────────────────────────────────
 

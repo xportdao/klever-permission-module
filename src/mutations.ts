@@ -68,8 +68,14 @@ function extractTxHash(result: unknown): string {
  * The bot permission is created as type 1 (User) with threshold 1,
  * meaning only the bot's signature is needed for allowed operations.
  *
+ * The bot holds exactly one permission. Re-granting replaces it, so adding or
+ * removing a capability is a single transaction — and since the ~1002 KLV
+ * network fee applies to every permission update, a second permission would
+ * mean charging the user that fee twice for the same account.
+ *
  * @param botAddress - The bot's KleverChain address to grant permission to
- * @param operations - Operations bitmask (default: Claim + Freeze only)
+ * @param operations - Operations bitmask composed from the capabilities the
+ *   user enabled. See `KNOWN_BOT_MASKS` for the combinations in production.
  * @returns Transaction hash
  */
 export async function grantClaimPermission(
@@ -162,10 +168,20 @@ export async function grantClaimPermission(
  *
  * If only the owner permission remains, the account is reset to its default state.
  *
- * @param permissionId - The on-chain ID of the permission to revoke
+ * Removes EVERY permission the bot signs, not just one: an account may hold
+ * more than one, and leaving a second behind would keep the bot able to act.
+ * Pass `botAddress` to get that behaviour; without it the function falls back
+ * to matching the single id, which is only correct on accounts known to hold
+ * exactly one.
+ *
+ * @param permissionId - On-chain ID of the permission to revoke (fallback)
+ * @param botAddress - Revoke every permission this address signs
  * @returns Transaction hash
  */
-export async function revokePermission(permissionId: number): Promise<string> {
+export async function revokePermission(
+  permissionId: number,
+  botAddress?: string
+): Promise<string> {
   if (!window.kleverWeb) {
     throw new Error("Klever Wallet not detected");
   }
@@ -201,7 +217,10 @@ export async function revokePermission(permissionId: number): Promise<string> {
   if (currentPerms) {
     for (const p of currentPerms) {
       if (p.type === 0) continue;          // skip owner — already added
-      if (p.id === permissionId) continue;  // skip target — revoking it
+      const isBotPerm = botAddress
+        ? p.signers?.some((sg) => sg.address === botAddress)
+        : p.id === permissionId;
+      if (isBotPerm) continue; // revoking every permission the bot holds
       newPermissions.push({
         type: p.type,
         threshold: p.Threshold ?? 1,

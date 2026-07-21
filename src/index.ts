@@ -15,6 +15,8 @@
 // Types & Constants
 export {
   BOT_OPERATIONS_BITMASK,
+  KNOWN_BOT_MASKS,
+  CONTRACT_TYPE,
   TX_TYPE_UPDATE_ACCOUNT_PERMISSION,
   OPERATION_NAMES,
   decodeOperations,
@@ -23,7 +25,12 @@ export type { ChainPermission } from "./types";
 
 // Query functions (read-only, safe for server & client)
 export {
+  maskGrants,
+  maskGrantsClaim,
+  maskGrantsFreeze,
+  maskGrantsDelegate,
   findBotPermIdInList,
+  findBotDelegationPermId,
   isBotPermissionOutdated,
   findBotPermissionId,
   fetchAccountPermissions,

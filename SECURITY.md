@@ -4,27 +4,52 @@
 
 The core security question: **Can the bot steal user funds?**
 
-**Answer: No.** The bot receives a User permission (type 1) with operations bitmask `100200000000`, which restricts it to exactly two contract types:
+**Answer: No.** The bot receives a User permission (type 1) whose bitmask lists
+only the contract types the user enabled. Four can appear, and no others:
 
 - **Claim (type 9)** — collect accumulated staking rewards
-- **Freeze (type 4)** — re-stake tokens (for auto-reinvest feature)
+- **Freeze (type 4)** — re-stake tokens, for the auto-reinvest feature
+- **Delegate (type 6)** — point a staked bucket at a different validator
+- **Undelegate (type 7)** — granted together with Delegate
 
-### What the bot CANNOT do
+None of them moves value off the account or out of staking.
 
-| Operation | Type | Bit | Protected? |
-|-----------|------|-----|-----------|
-| Transfer | 0 | 0 | **YES** — bot cannot send tokens anywhere |
-| Unfreeze | 5 | 5 | **YES** — bot cannot unstake tokens |
-| Delegate | 6 | 6 | **YES** — bot cannot change validators |
-| Undelegate | 7 | 7 | **YES** — bot cannot remove delegation |
-| Withdraw | 8 | 8 | **YES** — bot cannot withdraw unfrozen tokens |
-| UpdateAccountPermission | 22 | 22 | **YES** — bot cannot escalate its own privileges |
+### What the bot CANNOT do — in any configuration
+
+| Operation | Type | Protected? |
+|-----------|------|-----------|
+| Transfer | 0 | **YES** — bot cannot send tokens anywhere |
+| Unfreeze | 5 | **YES** — bot cannot unstake tokens |
+| Withdraw | 8 | **YES** — bot cannot withdraw unfrozen tokens |
+| UpdateAccountPermission | 22 | **YES** — bot cannot escalate its own privileges |
+
+Unstaking and withdrawing are deliberately excluded together: without both, no
+sequence of permitted operations moves funds anywhere the owner did not already
+put them.
 
 ### Why Freeze is included
 
-The Freeze permission enables the **auto-reinvest** feature: when the bot claims rewards, it can immediately re-stake them into the same asset. Without Freeze, claimed rewards would sit idle in the account.
+The Freeze permission enables the **auto-reinvest** feature: when the bot claims
+rewards, it can immediately re-stake them into the same asset. Without Freeze,
+claimed rewards would sit idle in the account.
 
 Freeze only **locks** tokens into staking — it cannot move them off the account.
+The bot never freezes on its own initiative; it re-stakes only what it just
+claimed, and only for tokens the user enabled reinvest on.
+
+### Why Delegate and Undelegate can be included
+
+Auto-delegation moves a staked bucket between validators to improve its yield.
+Delegation only decides **who validates** a stake — the tokens stay frozen in
+the owner's account throughout, and the bucket is never unstaked.
+
+The worst a compromised bot key could do with these bits is leave a stake with a
+poor validator, or unassigned. That costs rewards, not principal, and only until
+the owner revokes — which they can do with their own key, directly from a
+wallet, without using Klever Pocket.
+
+These bits are granted only if the user enables auto-delegation. Most accounts
+never carry them.
 
 ## Permission Lifecycle
 
