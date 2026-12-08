@@ -6,6 +6,7 @@
  */
 
 import { CONTRACT_TYPE, decodeOperations } from "./types";
+import { fetchRawPermissions } from "./update";
 import type { ChainPermission } from "./types";
 
 const KLEVER_API_URL = "https://api.mainnet.klever.org";
@@ -15,9 +16,9 @@ const KLEVER_API_URL = "https://api.mainnet.klever.org";
 /**
  * Does this mask grant a given contract type?
  *
- * The layout is `globalBit = byteIndex * 8 + bitWithinByte`. An empty mask
- * means "all operations" on this chain, which a bot permission never uses — it
- * is treated as granting nothing rather than everything.
+ * The layout is `globalBit = byteIndex * 8 + bitWithinByte`. On a User
+ * permission an empty mask allows nothing, so it grants nothing here (only
+ * Owner, whose mask the chain ignores, may do everything).
  *
  * @param operations - Hex mask from the chain, e.g. "100200000000"
  * @param contractType - Contract type id, e.g. CONTRACT_TYPE.claim
@@ -125,7 +126,11 @@ export function isBotPermissionOutdated(
 // ── Network Functions ───────────────────────────────────────────────────────
 
 /**
- * Fetch account permissions and search for the bot's permission ID.
+ * Fetch account permissions and search for the bot's claim permission ID.
+ *
+ * Returns `null` only when the chain confirmed the bot holds no claim
+ * permission. **Throws** on a failed or malformed read: treating an Explorer
+ * outage as "permission revoked" would deactivate active users.
  *
  * @param ownerAddress - The account owner's address
  * @param botAddress - The bot's address to search for
@@ -135,53 +140,40 @@ export async function findBotPermissionId(
   ownerAddress: string,
   botAddress: string
 ): Promise<number | null> {
-  try {
-    const res = await fetch(`${KLEVER_API_URL}/v1.0/address/${ownerAddress}`);
-    if (!res.ok) return null;
-    const json = await res.json();
-    const account = json.data?.account;
-    if (!account?.permissions) return null;
-
-    const permissions = account.permissions as Array<{
-      id?: number;
-      type?: number;
-      signers?: Array<{ address: string }>;
-    }>;
-
-    return findBotPermIdInList(permissions, botAddress);
-  } catch (err) {
-    console.error("Failed to fetch account permissions:", err);
-    return null;
-  }
+  const permissions = await fetchRawPermissions(KLEVER_API_URL, ownerAddress);
+  return findBotPermIdInList(permissions, botAddress);
 }
 
 /**
  * Fetch all account permissions from the KleverChain Explorer API.
  * Returns typed ChainPermission[] with decoded human-readable operation names.
  *
+ * **Throws** on a failed or malformed read. An empty array means the chain
+ * confirmed the account has no custom permissions — never "could not tell".
+ *
  * @param address - The account address to query
- * @returns Array of parsed permissions (empty array on error)
+ * @returns Array of parsed permissions
  */
 export async function fetchAccountPermissions(
   address: string
 ): Promise<ChainPermission[]> {
-  const res = await fetch(`${KLEVER_API_URL}/v1.0/address/${address}`);
-  if (!res.ok) return [];
-  const json = await res.json();
-  const permissions = json.data?.account?.permissions;
-  if (!permissions || !Array.isArray(permissions)) return [];
+  const permissions = await fetchRawPermissions(KLEVER_API_URL, address);
 
-  return permissions.map((p: Record<string, unknown>) => ({
-    id: (p.id as number) ?? 0,
-    type: (p.type as number) ?? 0,
-    typeName: (p.type as number) === 0 ? "Owner" : "User",
-    permissionName: (p.permissionName as string) ?? "",
-    operations: (p.operations as string) ?? "",
-    operationsList: decodeOperations((p.operations as string) ?? ""),
-    threshold: (p.Threshold as number) ?? (p.threshold as number) ?? 1,
-    signers: ((p.signers as Array<Record<string, unknown>>) ?? []).map((s) => ({
-      address: (s.address as string) ?? "",
-      weight: (s.weight as number) ?? 1,
-    })),
-  }));
+  return permissions.map((p) => {
+    const type = p.type as number; // validated by fetchRawPermissions
+    const operations = p.operations ?? "";
+    return {
+      id: p.id ?? 0,
+      type,
+      typeName: type === 0 ? "Owner" : "User",
+      permissionName: p.permissionName ?? "",
+      operations,
+      operationsList: decodeOperations(operations, type),
+      threshold: p.Threshold ?? p.threshold ?? 1,
+      signers: (p.signers ?? []).map((s) => ({
+        address: s.address ?? "",
+        weight: s.weight ?? 1,
+      })),
+    };
+  });
 }

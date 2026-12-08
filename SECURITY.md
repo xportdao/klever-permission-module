@@ -27,6 +27,26 @@ Unstaking and withdrawing are deliberately excluded together: without both, no
 sequence of permitted operations moves funds anywhere the owner did not already
 put them.
 
+Permission updates themselves are enforced by the network, not by this module.
+Before klever-go v1.7.20 (fork at epoch 5911, 2026-07-18) a VM built-in let a
+smart contract rewrite another account's permissions regardless of masks
+(GHSA-97cv-x867-6xhm, CVE-2026-82405, severity High). Since the fork, updates are
+authorised by the signer and zero weights or a non-positive threshold are
+rejected.
+
+### What a compromised bot key could still do
+
+"Cannot steal" is not "cannot cost". Within the granted bits a stolen bot key could:
+
+- **Burn KLV on fees.** Transactions the bot signs are sent from the user's
+  account, which pays their network fee — a few KLV each.
+- **Lock liquid balance** (only where Freeze is granted) by freezing it. The
+  tokens stay on the account but must be unfrozen and waited out.
+- **Leave a stake with a poor validator, or unassigned** (only where Delegate /
+  Undelegate are granted), costing rewards.
+
+All three stop the moment the owner revokes, from any wallet.
+
 ### Why Freeze is included
 
 The Freeze permission enables the **auto-reinvest** feature: when the bot claims
@@ -57,12 +77,13 @@ never carry them.
 
 ```
 User connects wallet
-  → App calls grantClaimPermission(botAddress)
-    → Fetches current permissions from chain
+  → App calls grantClaimPermission(botAddress, operations)
+    → Fetches current permissions from chain — read fails? STOP, nothing sent
+    → Owner needs more than the connected key can sign? STOP, explain
     → Builds new permissions list:
-        [0] Owner (type 0) — user's full access, PRESERVED
-        [1..N-1] Existing user perms — PRESERVED
-        [N] Bot (type 1) — Claim+Freeze only, NEW
+        [0] Owner (type 0) — copied verbatim (threshold, all signers)
+        [1..N-1] Existing perms the bot does not sign — copied verbatim
+        [N] Bot (type 1) — only the bits the user enabled, NEW
     → User signs with their wallet
     → Transaction broadcast to KleverChain
 ```
@@ -71,12 +92,12 @@ User connects wallet
 
 ```
 User clicks "Revoke Permission"
-  → App calls revokePermission(botPermId)
-    → Fetches current permissions from chain
+  → App calls revokePermission(botPermId, botAddress)
+    → Fetches current permissions from chain — read fails? STOP, nothing sent
     → Builds new permissions list WITHOUT the bot:
-        [0] Owner (type 0) — PRESERVED
-        [1..N] Other user perms — PRESERVED
-        Bot permission — EXCLUDED
+        [0] Owner (type 0) — copied verbatim
+        [1..N] Other perms — copied verbatim
+        Every permission the bot signs — EXCLUDED
     → User signs with their wallet
     → Transaction broadcast to KleverChain
 ```
@@ -123,8 +144,8 @@ Example response for an account with bot permission:
 ```
 
 Key things to verify:
-- `type: 0` (Owner) has the **user's address** as signer with `operations: ""` (full access)
-- `type: 1` (Bot) has `operations: "100200000000"` — decode this to confirm only Claim+Freeze
+- `type: 0` (Owner) has the **user's address** among its signers (plus any backup keys you set yourself); the chain does not check an Owner's `operations`
+- `type: 1` (Bot) has only the bits you enabled — e.g. `"100200000000"` decodes to Claim + Freeze; never Transfer, Unfreeze, Withdraw or UpdateAccountPermission
 - The bot address should match the published bot address
 
 ## Bitmask Reference

@@ -6,15 +6,24 @@
  * or Klever Wallet Mobile Browser).
  *
  * SECURITY GUARANTEES:
- * 1. grantClaimPermission — preserves ALL existing permissions (owner + other user perms)
- * 2. revokePermission — removes ONLY the specified permission, preserves everything else
- * 3. restoreOwnerPermission — recovery function to reset account to owner-only
- * 4. restoreOwnerForAccount — remote recovery for accounts where owner was transferred
+ * 1. grantClaimPermission — keeps the owner permission and every other permission
+ *    verbatim; replaces only what the bot already signs
+ * 2. revokePermission — removes every permission the bot signs, keeps the rest verbatim
+ * 3. Both stop without changing anything when the current permissions cannot be
+ *    read, and refuse an owner the connected key cannot satisfy alone (see update.ts)
+ * 4. restoreOwnerPermission — recovery function to reset account to owner-only
+ * 5. restoreOwnerForAccount — remote recovery for accounts where owner was transferred
  *
  * The user's wallet ALWAYS signs the transaction — no private keys are stored or transmitted.
  */
 
 import { TX_TYPE_UPDATE_ACCOUNT_PERMISSION, BOT_OPERATIONS_BITMASK } from "./types";
+import {
+  buildGrantPermissions,
+  buildRevokePermissions,
+  fetchRawPermissions,
+  ownerPermissionId,
+} from "./update";
 
 // ── Klever Web SDK type declaration ─────────────────────────────────────────
 
@@ -60,10 +69,10 @@ function extractTxHash(result: unknown): string {
  *
  * IMPORTANT: KleverChain's UpdateAccountPermission replaces the ENTIRE permissions
  * list on-chain. This function:
- *   1. Fetches the account's current permissions
- *   2. Preserves the owner permission (type 0) at index 0
- *   3. Preserves all existing non-bot user permissions
- *   4. Appends the new bot permission with the specified operations bitmask
+ *   1. Fetches the account's current permissions — and stops if that read fails
+ *   2. Reproduces the owner permission (type 0) verbatim, first in the list
+ *   3. Reproduces every permission the bot does not sign verbatim
+ *   4. Appends the bot permission with the specified operations bitmask
  *
  * The bot permission is created as type 1 (User) with threshold 1,
  * meaning only the bot's signature is needed for allowed operations.
@@ -77,6 +86,8 @@ function extractTxHash(result: unknown): string {
  * @param operations - Operations bitmask composed from the capabilities the
  *   user enabled. See `KNOWN_BOT_MASKS` for the combinations in production.
  * @returns Transaction hash
+ * @throws PermissionUpdateError when permissions cannot be read or the owner
+ *   permission needs more than the connected key's signature
  */
 export async function grantClaimPermission(
   botAddress: string,
@@ -88,66 +99,18 @@ export async function grantClaimPermission(
 
   const ownerAddress = await window.kleverWeb.getWalletAddress();
 
-  // Fetch current permissions to find owner perm ID and preserve existing user perms
-  const res = await fetch(`${KLEVER_API_URL}/v1.0/address/${ownerAddress}`);
-  let ownerPermId = 0;
-  const existingUserPerms: Array<Record<string, unknown>> = [];
-  if (res.ok) {
-    const json = await res.json();
-    const permissions = json.data?.account?.permissions as Array<{
-      id: number; type: number; permissionName?: string;
-      operations?: string; Threshold?: number;
-      signers?: Array<{ address: string; weight: number }>;
-    }> | undefined;
-    if (permissions) {
-      const ownerPerm = permissions.find((p) => p.type === 0);
-      if (ownerPerm) ownerPermId = ownerPerm.id;
+  const current = await fetchRawPermissions(KLEVER_API_URL, ownerAddress);
+  const permissions = buildGrantPermissions(current, ownerAddress, botAddress, operations);
 
-      // Preserve existing non-owner permissions (e.g. other bots, multisig)
-      for (const p of permissions) {
-        if (p.type === 0) continue;
-        // Skip if this is already our bot's permission (re-granting / upgrading)
-        const isBotPerm = p.signers?.some((s) => s.address === botAddress);
-        if (isBotPerm) continue;
-        existingUserPerms.push({
-          type: p.type,
-          threshold: p.Threshold ?? 1,
-          operations: p.operations ?? "",
-          permissionName: p.permissionName ?? "",
-          signers: p.signers ?? [{ address: ownerAddress, weight: 1 }],
-        });
-      }
-    }
-  }
-
-  // Build full permissions: owner + existing user perms + new bot perm
   const unsignedTx = await window.kleverWeb.buildTransaction(
     [
       {
         type: TX_TYPE_UPDATE_ACCOUNT_PERMISSION,
-        payload: {
-          permissions: [
-            {
-              type: 0, // Owner — MUST be first to keep account functional
-              threshold: 1,
-              operations: "",  // empty = full access for owner
-              permissionName: "",
-              signers: [{ address: ownerAddress, weight: 1 }],
-            },
-            ...existingUserPerms,
-            {
-              type: 1, // User permission — bot with scoped operations
-              threshold: 1,
-              operations,
-              permissionName: "AutoClaim",
-              signers: [{ address: botAddress, weight: 1 }],
-            },
-          ],
-        },
+        payload: { permissions },
       },
     ],
     undefined,
-    { permID: ownerPermId }
+    { permID: ownerPermissionId(current) }
   );
 
   const signedTx = await window.kleverWeb.signTransaction(unsignedTx);
@@ -158,13 +121,13 @@ export async function grantClaimPermission(
 // ── Revoke Permission ───────────────────────────────────────────────────────
 
 /**
- * Revoke a specific permission by rebuilding the permissions list without it.
+ * Revoke the bot by rebuilding the permissions list without it.
  *
  * KleverChain UpdateAccountPermission replaces ALL permissions, so this function:
- *   1. Fetches the account's current permissions
- *   2. Keeps the owner permission (type 0) — always first
- *   3. Keeps all other user permissions EXCEPT the one being revoked
- *   4. Submits the new list, effectively removing the target permission
+ *   1. Fetches the account's current permissions — and stops if that read fails
+ *   2. Reproduces the owner permission (type 0) verbatim, first in the list
+ *   3. Reproduces every other permission verbatim, except the bot's
+ *   4. Submits the new list, effectively removing the bot
  *
  * If only the owner permission remains, the account is reset to its default state.
  *
@@ -177,6 +140,8 @@ export async function grantClaimPermission(
  * @param permissionId - On-chain ID of the permission to revoke (fallback)
  * @param botAddress - Revoke every permission this address signs
  * @returns Transaction hash
+ * @throws PermissionUpdateError when permissions cannot be read or the owner
+ *   permission needs more than the connected key's signature
  */
 export async function revokePermission(
   permissionId: number,
@@ -188,58 +153,18 @@ export async function revokePermission(
 
   const ownerAddress = await window.kleverWeb.getWalletAddress();
 
-  // Fetch current account permissions from chain
-  const res = await fetch(`${KLEVER_API_URL}/v1.0/address/${ownerAddress}`);
-  if (!res.ok) throw new Error("Failed to fetch account data");
-  const json = await res.json();
-  const currentPerms = json.data?.account?.permissions as Array<{
-    id: number; type: number; permissionName?: string;
-    operations?: string; Threshold?: number;
-    signers?: Array<{ address: string; weight: number }>;
-  }> | undefined;
-
-  // Find the owner permission (type: 0) — needed to sign the TX
-  const ownerPerm = currentPerms?.find((p) => p.type === 0);
-  const ownerPermId = ownerPerm?.id ?? 0;
-
-  // Build permissions list: owner first, then any non-revoked permissions
-  const newPermissions: Array<Record<string, unknown>> = [
-    {
-      type: 0, // Owner — MUST be first
-      threshold: 1,
-      operations: "", // empty = full access for owner
-      permissionName: "",
-      signers: [{ address: ownerAddress, weight: 1 }],
-    },
-  ];
-
-  // Preserve all non-owner, non-revoked permissions
-  if (currentPerms) {
-    for (const p of currentPerms) {
-      if (p.type === 0) continue;          // skip owner — already added
-      const isBotPerm = botAddress
-        ? p.signers?.some((sg) => sg.address === botAddress)
-        : p.id === permissionId;
-      if (isBotPerm) continue; // revoking every permission the bot holds
-      newPermissions.push({
-        type: p.type,
-        threshold: p.Threshold ?? 1,
-        operations: p.operations ?? "",
-        permissionName: p.permissionName ?? "",
-        signers: p.signers ?? [{ address: ownerAddress, weight: 1 }],
-      });
-    }
-  }
+  const current = await fetchRawPermissions(KLEVER_API_URL, ownerAddress);
+  const permissions = buildRevokePermissions(current, ownerAddress, permissionId, botAddress);
 
   const unsignedTx = await window.kleverWeb.buildTransaction(
     [
       {
         type: TX_TYPE_UPDATE_ACCOUNT_PERMISSION,
-        payload: { permissions: newPermissions },
+        payload: { permissions },
       },
     ],
     undefined,
-    { permID: ownerPermId }
+    { permID: ownerPermissionId(current) }
   );
 
   const signedTx = await window.kleverWeb.signTransaction(unsignedTx);

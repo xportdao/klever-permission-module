@@ -117,12 +117,21 @@ export interface ChainPermission {
 /**
  * Decode a hex operations bitmask into human-readable operation names.
  *
+ * The chain checks the mask only on User permissions (type 1): there an empty
+ * mask allows nothing. Owner (type 0) is never checked against its mask and may
+ * do everything whatever the mask says.
+ *
+ * @param hexMask - Hex mask from the chain
+ * @param type - Permission type: 0 = Owner, 1 = User (default)
+ *
  * @example
- *   decodeOperations("")              // → ["All operations"]
- *   decodeOperations("100200000000")  // → ["Freeze", "Claim"]
+ *   decodeOperations("", 0)            // → ["All operations"]  (Owner)
+ *   decodeOperations("")               // → ["None"]            (User)
+ *   decodeOperations("100200000000")   // → ["Freeze", "Claim"]
  */
-export function decodeOperations(hexMask: string): string[] {
-  if (!hexMask || hexMask === "") return ["All operations"];
+export function decodeOperations(hexMask: string, type: number = 1): string[] {
+  if (type === 0) return ["All operations"];
+  if (!hexMask) return ["None"];
   try {
     const ops: string[] = [];
     for (let byteIdx = 0; byteIdx < hexMask.length / 2; byteIdx++) {

@@ -36,6 +36,18 @@ export {
   fetchAccountPermissions,
 } from "./queries";
 
+// Permission-set builders (pure) and the safe chain read they rely on
+export {
+  buildGrantPermissions,
+  buildRevokePermissions,
+  readAccountPermissions,
+  fetchRawPermissions,
+  ownerPermissionId,
+  PermissionUpdateError,
+  BOT_PERMISSION_NAME,
+} from "./update";
+export type { RawChainPermission, PermissionEntry } from "./update";
+
 // Mutation functions (browser-only, require Klever Web SDK)
 export {
   grantClaimPermission,

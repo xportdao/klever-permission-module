@@ -12,8 +12,8 @@ This module handles:
 
 | Function | Purpose |
 |----------|---------|
-| `grantClaimPermission` | Grant scoped Claim+Freeze permission to the bot |
-| `revokePermission` | Revoke the bot's permission (user keeps full control) |
+| `grantClaimPermission` | Grant the bot its single scoped permission |
+| `revokePermission` | Remove every permission the bot signs (user keeps full control) |
 | `restoreOwnerPermission` | Recovery: reset account to owner-only |
 | `restoreOwnerForAccount` | Remote recovery for transferred ownership |
 | `fetchAccountPermissions` | Read and decode all account permissions |
@@ -22,7 +22,7 @@ This module handles:
 
 ## Security Guarantees
 
-### 1. The bot can ONLY Claim and Freeze
+### 1. The bot can only do what the user enabled
 
 The bot holds **one** permission whose bitmask is composed from what the user enabled. There is no single fixed mask — check the bits, not a string. Masks seen in production:
 
@@ -46,30 +46,51 @@ The bot **CANNOT**, under any configuration:
 - Transfer tokens (bit 0)
 - Unfreeze/unstake tokens (bit 5)
 - Withdraw (bit 8)
-- Modify account permissions (bit 22)
+- Modify account permissions (bit 22)\*
 - Or perform any other operation
+
+\* Enforced by the network. Before klever-go v1.7.20 (fork at epoch 5911,
+2026-07-18) a flaw in a VM built-in let a smart contract rewrite another
+account's permissions regardless of its mask
+([GHSA-97cv-x867-6xhm](https://github.com/klever-io/klever-go/security/advisories/GHSA-97cv-x867-6xhm),
+CVE-2026-82405). The network fixed it; nothing in this module could.
 
 Nothing in that list can move funds off the account or out of staking. The most
 any granted combination permits is leaving a stake assigned to a different
 validator, or unassigned — and the owner can revoke the whole permission with
 their own key at any time, from a wallet, without using Klever Pocket.
 
-### 2. Existing permissions are preserved
+What a compromised bot key *could* still do, within those bits: sign permitted
+transactions whose network fees are paid by the account (a few KLV each), and,
+where Freeze is granted, lock liquid balance into staking, which the owner then
+has to unfreeze and wait out. Neither moves funds to anyone else; both stop the
+moment the owner revokes.
 
-When granting the bot permission, the module:
-1. Fetches ALL current permissions from the chain
-2. Preserves the owner permission (type 0) at index 0
-3. Preserves all other existing user permissions (e.g. multisig, other bots)
-4. Appends the new bot permission at the end
+### 2. Existing permissions are preserved — or nothing happens
 
-KleverChain's `UpdateAccountPermission` replaces the **entire** permissions list, so this preservation step is critical. See `grantClaimPermission` in [mutations.ts](src/mutations.ts).
+KleverChain's `UpdateAccountPermission` replaces the **entire** permissions
+list, so whatever the new list leaves out is deleted. When granting, the module:
+1. Fetches ALL current permissions from the chain, and **stops** if that read
+   fails or the response is malformed — a failed read is never taken for an
+   account with no permissions
+2. Reproduces the owner permission (type 0) **verbatim** — threshold and every
+   signer, backup keys included — as the first entry
+3. Reproduces every other permission the bot does not sign verbatim (e.g.
+   multisig, other services)
+4. Appends the bot permission at the end, replacing any it already held
+
+The wallet collects one signature, so an account whose owner permission needs
+more than the connected key's weight is refused with a message rather than sent
+a transaction that fails or narrows the owner. Every permission is also checked
+for a positive threshold, positive weights and a reachable threshold. See
+[update.ts](src/update.ts).
 
 ### 3. The user can revoke at any time
 
-Revoking removes ONLY the specified permission, keeping everything else intact:
-1. Fetches current permissions
-2. Rebuilds the list **without** the target permission
-3. Owner and other user permissions are preserved
+Revoking removes every permission the bot signs and keeps everything else intact:
+1. Fetches current permissions, and stops if that read fails
+2. Rebuilds the list **without** any permission the bot signs
+3. Owner and other permissions are reproduced verbatim
 
 If the bot permission was the only extra one, the account returns to its default state (owner-only).
 
@@ -79,7 +100,7 @@ All transactions are built and signed through the Klever Web SDK (`window.klever
 
 ### 5. The user is always the owner
 
-The owner permission (type 0, full access) is **always** preserved as the first entry. The owner can override any delegated permission, including revoking the bot.
+The owner permission (type 0, full access) is **always** reproduced verbatim as the first entry. The owner can override any delegated permission, including revoking the bot.
 
 ## How the Operations Bitmask Works
 
@@ -104,8 +125,11 @@ import { decodeOperations } from "./src/types";
 decodeOperations("100200000000");
 // → ["Freeze", "Claim"]
 
-decodeOperations(""); // Owner permission
+decodeOperations("", 0); // Owner: the chain ignores its mask
 // → ["All operations"]
+
+decodeOperations(""); // User with an empty mask: allowed nothing
+// → ["None"]
 ```
 
 ## File Structure
@@ -115,6 +139,7 @@ src/
 ├── index.ts      # Re-exports all public functions and types
 ├── types.ts      # ChainPermission type, bitmask constants, decoder
 ├── queries.ts    # Read-only functions (safe for server & client)
+├── update.ts     # Pure builders for the new permission set + the safe chain read
 └── mutations.ts  # Write functions (browser-only, require Klever SDK)
 ```
 
